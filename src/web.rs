@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::audio::pulse::{self, Source};
-use crate::midi::Control;
+use crate::midi::{Control, KeyRange};
 use crate::presets::ControllerLayout;
 
 const PAGE: &str = include_str!("../assets/panel.html");
@@ -87,6 +87,11 @@ pub enum Command {
     /// Puts a control in a controller slot (wheels, then knobs, then pads).
     Assign { slot: usize, control: Control },
     ResetLayout,
+    /// Starts learning the keyboard's range from the next two keys played.
+    ConfigureKeys,
+    CancelKeys,
+    /// Back to an 88-key piano.
+    ResetKeys,
     LoadPreset { idx: usize },
     SavePreset { name: String },
     DeletePreset { idx: usize },
@@ -125,6 +130,10 @@ pub struct Status {
     pub midi_active: bool,
     /// Notes held on the active source.
     pub notes: Vec<u8>,
+    pub keys: KeyRange,
+    /// While the keyboard is being configured, the key asked for next:
+    /// "low" or "high".
+    pub key_setup: Option<&'static str>,
     pub engines: Vec<&'static str>,
     pub engine: usize,
     pub gate_db: f32,

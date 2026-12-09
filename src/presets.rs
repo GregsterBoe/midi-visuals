@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::midi::Control;
+use crate::midi::{Control, KeyRange};
 
 /// CC number for the knob that scrolls through presets. Change this to match
 /// your controller's last/scroll knob.
@@ -154,5 +154,22 @@ impl ControllerLayout {
             **other = old;
         }
         *slots[slot] = control;
+    }
+}
+
+const KEYBOARD: &str = "presets/keyboard.json";
+
+/// The keyboard's range, as set from the panel; an 88-key piano until then.
+pub fn load_keys() -> KeyRange {
+    fs::read_to_string(KEYBOARD)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_keys(keys: KeyRange) {
+    let _ = fs::create_dir_all("presets");
+    if let Ok(text) = serde_json::to_string_pretty(&keys) {
+        let _ = fs::write(KEYBOARD, text);
     }
 }

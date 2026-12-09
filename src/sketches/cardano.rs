@@ -752,7 +752,7 @@ impl Sketch for Cardano {
 
         // Auto stream: every hit kicks the collections, bent up or down by pitch.
         for ev in &music.hits {
-            let pitch_bias = vec2(0.0, ev.note as f32 / 127.0 * 2.0 - 1.0);
+            let pitch_bias = vec2(0.0, midi.pitch(ev.note) * 2.0 - 1.0);
             for coll in &mut self.collections {
                 coll.kick(self.angle_outer, pitch_bias, ev.velocity * IMPULSE_SCALE);
             }

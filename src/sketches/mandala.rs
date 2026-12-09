@@ -662,7 +662,7 @@ impl Sketch for Mandala {
             let max_r = Self::max_r(win, self.p_size);
             let cx    = win.x();
             let cy    = win.y();
-            let note_hue = (self.flash_hue + ev.note as f32 / 127.0 * 0.18).rem_euclid(1.0);
+            let note_hue = (self.flash_hue + midi.pitch(ev.note) * 0.18).rem_euclid(1.0);
             self.pulses.push(Pulse {
                 radius: 0.0, max_r: max_r * (0.10 + ev.velocity * 0.22),
                 alpha: ev.velocity * 0.55, hue: note_hue, age: 0.0,
@@ -671,7 +671,7 @@ impl Sketch for Mandala {
                 .map_or(0.24, |s| s.r_frac);
             let pitch_angle = (ev.note % 12) as f32 / 12.0 * TAU + self.ring_rot[1];
             let ring_r = ring_r_frac * max_r
-                + (ev.note as f32 / 127.0 - 0.5) * 0.12 * max_r;
+                + (midi.pitch(ev.note) - 0.5) * 0.12 * max_r;
             self.blips.push(Blip {
                 x: cx + ring_r * pitch_angle.cos(),
                 y: cy + ring_r * pitch_angle.sin(),

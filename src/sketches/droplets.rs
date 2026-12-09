@@ -560,7 +560,7 @@ impl Sketch for Droplets {
         // Velocity scales the count, radius and alpha; all droplets cross the full screen.
         for event in &midi.music.hits {
             if self.droplets.len() >= MAX_DROPLETS { break; }
-            let note_y = win.bottom() + (event.note as f32 / 127.0) * win.h();
+            let note_y = win.bottom() + midi.pitch(event.note) * win.h();
             let velocity = event.velocity;
             let count = HIT_DROPLETS.0 + (HIT_DROPLETS.1 - HIT_DROPLETS.0) * velocity;
             for _ in 0..count.round() as usize {

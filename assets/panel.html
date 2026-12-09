@@ -190,6 +190,8 @@
   .piano .b { height: 60%; background: #1b1d24; border-radius: 0 0 2px 2px; z-index: 1; }
   .piano .w.on { background: var(--accent); }
   .piano .b.on { background: var(--accent-2); box-shadow: 0 0 6px var(--accent); }
+  .keys-setup { margin-top: 10px; }
+  .keys-setup .prompt { color: var(--warn); font-weight: 600; }
   .held { margin-top: 10px; font-family: var(--mono); min-height: 20px; color: var(--text); }
 
   .log { font-family: var(--mono); font-size: 12px; max-height: 320px; overflow: auto; margin: 0; padding: 0; list-style: none; }
@@ -258,6 +260,11 @@
         <span class="side pill"><span class="dot" id="act-dot"></span><span id="act-label">idle</span></span>
       </h2>
       <div class="piano" id="piano"></div>
+      <div class="row keys-setup">
+        <button id="keys-config" title="Then press the lowest and the highest key on your keyboard">Configure keyboard</button>
+        <button class="ghost" id="keys-reset" title="Back to an 88-key piano, A0 to C8">reset to 88 keys</button>
+        <span class="hint" id="keys-label" style="margin:0"></span>
+      </div>
       <div class="held" id="held"></div>
       <div class="hint" id="midi-port"></div>
     </section>
@@ -349,9 +356,12 @@ function el(tag, props = {}, ...children) {
 }
 
 // ── Piano ───────────────────────────────────────────────────────────────────
-const LOW = 21, HIGH = 108; // A0..C8
+// Drawn for the keyboard's configured range (an 88-key piano, A0..C8, by default).
 const keyEls = new Map();
-(function buildPiano() {
+function buildPiano(LOW, HIGH) {
+  keyEls.clear();
+  $("piano").replaceChildren();
+  lastNotes = [];
   const isBlack = (n) => [1, 3, 6, 8, 10].includes(n % 12);
   const whites = [];
   for (let n = LOW; n <= HIGH; n++) if (!isBlack(n)) whites.push(n);
@@ -372,9 +382,12 @@ const keyEls = new Map();
     keyEls.set(n, k);
     $("piano").append(k);
   }
-})();
+}
 
 // ── Static controls ─────────────────────────────────────────────────────────
+$("keys-config").onclick = () =>
+  send({ cmd: lastState?.key_setup ? "cancel_keys" : "configure_keys" });
+$("keys-reset").onclick = () => send({ cmd: "reset_keys" });
 $("src-midi").onclick = () => send({ cmd: "input", audio: false });
 $("src-audio").onclick = () => send({ cmd: "input", audio: true });
 $("hud").onchange = (e) => send({ cmd: "hud", on: e.target.checked });
@@ -705,6 +718,15 @@ function renderPresets(s) {
 
 let lastNotes = [];
 function renderNotes(s) {
+  if (changed("keys", s.keys)) buildPiano(s.keys.low, s.keys.high);
+  const setup = s.key_setup;
+  $("keys-config").textContent = setup ? "Cancel" : "Configure keyboard";
+  $("keys-config").classList.toggle("active", !!setup);
+  const label = $("keys-label");
+  label.classList.toggle("prompt", !!setup);
+  label.textContent = setup === "low" ? "Press the lowest key on your keyboard…"
+    : setup === "high" ? "Now press the highest key…"
+    : `${noteName(s.keys.low)} to ${noteName(s.keys.high)} · ${s.keys.high - s.keys.low + 1} keys`;
   $("src-midi").classList.toggle("active", !s.audio_on);
   $("src-audio").classList.toggle("active", s.audio_on);
   $("act-dot").className = "dot" + (s.midi_active ? " on" : "");

@@ -7,7 +7,7 @@ mod presets;
 mod sketches;
 
 use audio::AudioInput;
-use midi::{MidiState, NoteEvent};
+use midi::{KeyRange, MidiState, NoteEvent};
 use midir::MidiInputConnection;
 use nannou::prelude::*;
 use presets::{AudioSettings, ControllerLayout, PresetStore};
@@ -31,6 +31,14 @@ const APP_ACTIONS: &[(Key, &str)] = &[
     (Key::Return, "Load preset"),
 ];
 const PADS_PER_BANK: usize = 8;
+
+/// Learning the keyboard's range: the lowest key is asked for first, then
+/// the highest.
+#[derive(Clone, Copy)]
+enum KeySetup {
+    Low,
+    High { low: u8 },
+}
 
 enum PresetMode {
     Normal,
@@ -69,7 +77,7 @@ fn print_sketch_info(sketch: &dyn Sketch) {
 
 struct Model {
     midi_state: Arc<Mutex<MidiState>>,
-    _midi_conn: Option<MidiInputConnection<()>>,
+    _midi_conns: Vec<MidiInputConnection<()>>,
     active: Box<dyn Sketch>,
     prev_ccs: [f32; 128],
     sketch_idx: usize,
@@ -114,6 +122,9 @@ struct Model {
     /// Black over the sketch while switching sketches: 0 clear, 1 black.
     fade: f32,
     pending_sketch: Option<usize>,
+    /// The keyboard's range, and the setup learning a new one, if running.
+    keys: KeyRange,
+    key_setup: Option<KeySetup>,
 }
 
 /// Knobs glide at this rate (1/s): 63% of the way in 70 ms.
@@ -154,7 +165,7 @@ fn model(app: &App) -> Model {
         }
     };
 
-    let (midi_state, midi_conn, midi_port) = midi::start();
+    let (midi_state, midi_conns, midi_port) = midi::start();
     let reg = registry();
 
     let settings = AudioSettings::load();
@@ -183,7 +194,7 @@ fn model(app: &App) -> Model {
 
     let mut model = Model {
         midi_state,
-        _midi_conn: midi_conn,
+        _midi_conns: midi_conns,
         active,
         prev_ccs: [0.0; 128],
         sketch_idx: idx,
@@ -218,6 +229,8 @@ fn model(app: &App) -> Model {
         glide_rate: GLIDE_RATE,
         fade: 1.0,
         pending_sketch: None,
+        keys: presets::load_keys(),
+        key_setup: None,
     };
     if args.iter().any(|a| a == "--audio") {
         model.set_input(InputSource::Audio);
@@ -366,6 +379,19 @@ impl Model {
                 self.layout = ControllerLayout::default();
                 self.layout.save();
             }
+            Command::ConfigureKeys => {
+                self.key_setup = Some(KeySetup::Low);
+                log_info!("Keyboard setup: press the lowest key");
+            }
+            Command::CancelKeys => {
+                if self.key_setup.take().is_some() {
+                    log_info!("Keyboard setup cancelled");
+                }
+            }
+            Command::ResetKeys => {
+                self.key_setup = None;
+                self.set_keys(KeyRange::default());
+            }
             Command::LoadPreset { idx } => self.load_preset(idx),
             Command::SavePreset { name } => self.save_preset(&name),
             Command::DeletePreset { idx } => {
@@ -377,6 +403,35 @@ impl Model {
                 }
             }
             Command::Hud { on } => self.show_hud = on,
+        }
+    }
+
+    fn set_keys(&mut self, keys: KeyRange) {
+        self.keys = keys;
+        presets::save_keys(keys);
+        log_info!(
+            "Keyboard: {} to {} ({} keys)",
+            audio::probe::note_name(keys.low),
+            audio::probe::note_name(keys.high),
+            keys.high - keys.low + 1,
+        );
+    }
+
+    /// Feeds MIDI keys played to a running keyboard setup.
+    fn learn_keys(&mut self, events: &std::collections::VecDeque<NoteEvent>) {
+        for ev in events.iter().filter(|e| e.on) {
+            match self.key_setup {
+                Some(KeySetup::Low) => {
+                    self.key_setup = Some(KeySetup::High { low: ev.note });
+                    log_info!("Keyboard setup: lowest key {}; now press the highest", audio::probe::note_name(ev.note));
+                }
+                // The same key again is a double press, not a one-key keyboard.
+                Some(KeySetup::High { low }) if ev.note != low => {
+                    self.key_setup = None;
+                    self.set_keys(KeyRange { low: low.min(ev.note), high: low.max(ev.note) });
+                }
+                _ => {}
+            }
         }
     }
 
@@ -460,6 +515,11 @@ impl Model {
             midi_port: self.midi_port.clone(),
             midi_active: self.last_midi_t.elapsed() < Duration::from_millis(500),
             notes: (0..128u8).filter(|&n| midi.notes[n as usize].on).collect(),
+            keys: self.keys,
+            key_setup: self.key_setup.map(|k| match k {
+                KeySetup::Low => "low",
+                KeySetup::High { .. } => "high",
+            }),
             engines: audio::ENGINES.to_vec(),
             engine: self.audio_engine,
             gate_db: self.audio_gate_db,
@@ -537,6 +597,12 @@ fn update(app: &App, model: &mut Model, update: Update) {
             model.hit_pad(slot);
         }
     }
+
+    // Keyboard setup listens to the MIDI keys, whichever source is active.
+    if model.key_setup.is_some() {
+        model.learn_keys(&midi_snapshot.recent_events);
+    }
+    midi_snapshot.keys = model.keys;
 
     // In audio mode the detected notes replace MIDI's; knobs stay on MIDI.
     let mut onsets = Vec::new();

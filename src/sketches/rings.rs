@@ -186,10 +186,10 @@ impl Sketch for Rings {
         let hue   = self.tunes.get(Stream::Auto, P_HUE);
         let max_r = self.tunes.get(Stream::Auto, P_MAX_R);
         for ev in &midi.music.hits {
-            let x = win.left() + (ev.note as f32 / 127.0) * win.w();
+            let x = win.left() + midi.pitch(ev.note) * win.w();
             let y = rng.gen_range(win.bottom() * 0.8..win.top() * 0.8);
             let r_max = max_r * (0.5 + ev.velocity * 0.5);
-            let note_hue = hue + ev.note as f32 / 127.0 * 0.3;
+            let note_hue = hue + midi.pitch(ev.note) * 0.3;
             self.spawn_at(vec2(x, y), Stream::Auto, r_max, note_hue, ev.velocity.max(0.4));
         }
 

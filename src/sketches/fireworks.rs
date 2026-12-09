@@ -418,7 +418,7 @@ impl Sketch for Fireworks {
 
         // Auto stream: a shell for each hit, pitch → x
         for ev in &music.hits {
-            let x = (ev.note as f32 / 127.0 - 0.5) * win.w() * 0.88;
+            let x = (midi.pitch(ev.note) - 0.5) * win.w() * 0.88;
             let hue_offset = if hue_spread > 0.0 {
                 rng.gen_range(-hue_spread..hue_spread)
             } else {
