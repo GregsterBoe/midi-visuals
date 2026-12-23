@@ -1,10 +1,10 @@
-use crate::midi::{MidiState, NoteState};
+use crate::chords::{tension, Chord};
+use crate::midi::MidiState;
 use crate::sketches::{flag_suffix, Envelope, Param, Sketch, Smoothed, Stream, StreamParams, LAYER_HUE_SHIFT};
 use bytemuck::{Pod, Zeroable};
 use nannou::prelude::*;
 use nannou::rand::{thread_rng, Rng};
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
 
 // hue, circles, dot radius, speed, ratio and orbit radius are kept per stream
 // and follow the tune target; alignment (between the auto collections) and
@@ -40,89 +40,13 @@ const LAYER_ALPHA: f32 = 0.9;
 const GLIDE_RATE: f32 = 4.0;      // circles glide to new spacing at this rate (1/s)
 const FADE_RATE: f32 = 3.0;       // circles and collections fade in and out at this rate
 const CLEAR_SECS: f32 = 0.5;      // Clear trails fades them out over this long
-const CLEAR_FADE: f32 = 0.12;     // trail fade per frame while clearing
+const CLEAR_FADE: f32 = 0.12;     // trail fade per 60 fps frame while clearing
 const BEAT_SWELL: f32 = 0.3;      // a full beat swells the dots by this much
 
 const INDEX_OFFSETS: [usize; N_SIDES * 3] = [
     0, 1, 2,   0, 2, 3,   0, 3, 4,   0, 4, 5,
     0, 5, 6,   0, 6, 7,   0, 7, 8,   0, 8, 1,
 ];
-
-// --- Music theory ---------------------------------------------------------
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum ChordQuality { Major, Minor, Diminished, Augmented, Dom7th, Other }
-
-impl ChordQuality {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Major      => "maj",
-            Self::Minor      => "min",
-            Self::Diminished => "dim",
-            Self::Augmented  => "aug",
-            Self::Dom7th     => "dom7",
-            Self::Other      => "",
-        }
-    }
-}
-
-fn detect_chord(notes: &[NoteState; 128]) -> ChordQuality {
-    let mut classes: Vec<u8> = (0u8..128)
-        .filter(|&n| notes[n as usize].on)
-        .map(|n| n % 12)
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    classes.sort_unstable();
-    if classes.len() < 3 { return ChordQuality::Other; }
-    let root = classes[0];
-    let intervals: Vec<u8> = classes.iter().map(|&c| (c + 12 - root) % 12).collect();
-    let has = |n: u8| intervals.contains(&n);
-    if has(4) && has(7) && has(10) { return ChordQuality::Dom7th; }
-    if has(3) && has(6)            { return ChordQuality::Diminished; }
-    if has(4) && has(8)            { return ChordQuality::Augmented; }
-    if has(4) && has(7)            { return ChordQuality::Major; }
-    if has(3) && has(7)            { return ChordQuality::Minor; }
-    ChordQuality::Other
-}
-
-fn consonance_score(semitones: u8) -> f32 {
-    match semitones % 12 {
-        0  => 1.00,
-        7  => 0.85,
-        5  => 0.80,
-        4  => 0.70,
-        3  => 0.65,
-        9  => 0.60,
-        8  => 0.55,
-        2  => 0.35,
-        10 => 0.30,
-        11 => 0.15,
-        1  => 0.10,
-        6  => 0.00,
-        _  => 0.50,
-    }
-}
-
-fn tension_from_notes(notes: &[NoteState; 128]) -> f32 {
-    let held: Vec<u8> = (0..128u8).filter(|&n| notes[n as usize].on).collect();
-    if held.len() < 2 { return 0.0; }
-    let min_consonance = held.iter().enumerate()
-        .flat_map(|(i, &a)| held[i + 1..].iter().map(move |&b| consonance_score(b.wrapping_sub(a))))
-        .fold(1.0f32, f32::min);
-    1.0 - min_consonance
-}
-
-fn chord_hue(q: ChordQuality) -> Option<f32> {
-    match q {
-        ChordQuality::Major      => Some(0.10),
-        ChordQuality::Minor      => Some(0.65),
-        ChordQuality::Diminished => Some(0.80),
-        ChordQuality::Augmented  => Some(0.48),
-        ChordQuality::Dom7th     => Some(0.98),
-        ChordQuality::Other      => None,
-    }
-}
 
 // --- GPU accumulation buffer ----------------------------------------------
 //
@@ -131,11 +55,12 @@ fn chord_hue(q: ChordQuality) -> Option<f32> {
 // (2) draw the current dots on top. The trail "lives" as pixels — zero CPU
 // trail cost regardless of trail length.
 //
-// view()      → display the texture (1-frame lag, imperceptible at 60 fps)
-// raw_render() → fade + dot update for the next frame
+// render_offscreen() → fade + dot update
+// view()             → display the texture
 
 const FADE_WGSL: &str = r#"
-struct FU { alpha: f32, }
+// Padded to 16 bytes, which WebGL2 requires of a uniform.
+struct FU { alpha: f32, _p0: f32, _p1: f32, _p2: f32 }
 @group(0) @binding(0) var<uniform> u: FU;
 
 @vertex
@@ -230,14 +155,29 @@ struct GpuAccum {
 }
 
 impl GpuAccum {
-    fn new(device: &wgpu::Device, w: u32, h: u32) -> Self {
-        // Accumulation texture: persistent across frames
-        let accum_texture = wgpu::TextureBuilder::new()
+    /// The accumulation texture: persistent across frames.
+    fn texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
+        let texture = wgpu::TextureBuilder::new()
             .size([w, h])
             .format(ACCUM_FORMAT)
             .usage(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)
             .build(device);
-        let accum_view = accum_texture.view().build();
+        let view = texture.view().build();
+        (texture, view)
+    }
+
+    /// Fits the texture to the window. The pipelines don't depend on its
+    /// size, so they are kept: compiling shaders on every resize step stutters.
+    fn resize(&mut self, device: &wgpu::Device, w: u32, h: u32) {
+        if self.win_size != [w, h] {
+            (self.accum_texture, self.accum_view) = Self::texture(device, w, h);
+            self.win_size = [w, h];
+            self.cleared = false;
+        }
+    }
+
+    fn new(device: &wgpu::Device, w: u32, h: u32) -> Self {
+        let (accum_texture, accum_view) = Self::texture(device, w, h);
 
         // Shared blend: premultiplied OVER (dims existing content, draws dots on top)
         let over_blend = wgpu::BlendState {
@@ -564,12 +504,12 @@ pub struct Cardano {
     s_layer: Smoothed,
     kick_glow: Envelope,
     win: Cell<Rect>,
-    // Per-frame dot state passed from update() to raw_render(): position, colour, radius
+    // Per-frame dot state passed from update() to render_offscreen(): position, colour, radius
     current_dots: Vec<(Vec2, LinSrgba, f32)>,
     fade_alpha: f32,
-    // GPU accumulation buffer — initialised lazily on first raw_render call
+    // GPU accumulation buffer — initialised lazily on the first render_offscreen call
     gpu: RefCell<Option<GpuAccum>>,
-    current_chord: ChordQuality,
+    current_chord: Chord,
     current_tension: f32,
 }
 
@@ -616,7 +556,7 @@ impl Cardano {
             current_dots: Vec::new(),
             fade_alpha: 0.02,
             gpu: RefCell::new(None),
-            current_chord: ChordQuality::Other,
+            current_chord: Chord::Other,
             current_tension: 0.0,
         }
     }
@@ -670,11 +610,12 @@ impl Sketch for Cardano {
         let align_t    = PARAMS[P_ALIGN].read(midi);
         let trail_len  = PARAMS[P_TRAIL].read(midi);
 
-        // Fade alpha: chosen so the trail is near-invisible after trail_len frames.
-        // 1 - 0.01^(1/trail_len) gives exact "1% brightness after trail_len frames".
-        self.fade_alpha = 1.0 - (0.01_f32).powf(1.0 / trail_len);
+        // Fade alpha: chosen so the trail is down to 1% brightness after
+        // trail_len frames at 60 fps, whatever the display's refresh rate.
+        let frames = dt * 60.0;
+        self.fade_alpha = 1.0 - (0.01_f32).powf(frames / trail_len);
         if self.clearing > 0.0 {
-            self.fade_alpha = self.fade_alpha.max(CLEAR_FADE);
+            self.fade_alpha = self.fade_alpha.max(1.0 - (1.0 - CLEAR_FADE).powf(frames));
             self.clearing = (self.clearing - dt / CLEAR_SECS).max(0.0);
         }
 
@@ -683,9 +624,9 @@ impl Sketch for Cardano {
         }
 
         // Music theory, from the steady chord: its hue and tension glide.
-        self.current_chord   = detect_chord(&music.held);
-        self.current_tension = self.s_tension.drive(tension_from_notes(&music.held), dt);
-        let chord_hue1       = self.s_hue.drive_hue(chord_hue(self.current_chord).unwrap_or(hue1), dt);
+        self.current_chord   = Chord::detect(&music.held);
+        self.current_tension = self.s_tension.drive(tension(&music.held), dt);
+        let chord_hue1       = self.s_hue.drive_hue(self.current_chord.hue(hue1), dt);
         let alpha            = self.s_alpha.drive(0.75 + 0.25 * music.pulse, dt);
 
         // Dissonance makes the orbits breathe, each circle at its own pace.
@@ -761,7 +702,7 @@ impl Sketch for Cardano {
 
     fn view(&self, draw: &Draw, win: Rect) {
         self.win.set(win);
-        // Display the accumulation texture from the previous raw_render.
+        // Display the accumulation texture, just updated by render_offscreen.
         // The HUD (drawn after this by main.rs) naturally layers on top.
         let gpu = self.gpu.borrow();
         if let Some(ref g) = *gpu {
@@ -769,29 +710,23 @@ impl Sketch for Cardano {
         }
     }
 
-    fn raw_render(
+    fn render_offscreen(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        _target: &wgpu::TextureViewHandle,
-        _win: Rect,
+        win: Rect,
     ) {
-        let win    = self.win.get();
-        let w      = win.w() as u32;
-        let h      = win.h() as u32;
+        let w      = (win.w() as u32).max(1);
+        let h      = (win.h() as u32).max(1);
         let half_w = win.w() * 0.5;
         let half_h = win.h() * 0.5;
 
         let mut gpu_opt = self.gpu.borrow_mut();
 
         // Lazy init and window-resize handling
-        let needs_init = gpu_opt.is_none()
-            || gpu_opt.as_ref().map(|g| g.win_size != [w, h]).unwrap_or(false);
-        if needs_init {
-            *gpu_opt = Some(GpuAccum::new(device, w, h));
-        }
-        let gpu = gpu_opt.as_mut().unwrap();
+        let gpu = gpu_opt.get_or_insert_with(|| GpuAccum::new(device, w, h));
+        gpu.resize(device, w, h);
 
         // Pre-compute polygon vertex offsets in NDC space
         let mut cos_t = [0.0f32; N_SIDES];

@@ -184,7 +184,7 @@
   .save { display: flex; gap: 8px; margin-top: 10px; }
   .save input { flex: 1; }
 
-  .piano { position: relative; height: 70px; border-radius: 6px; overflow: hidden; background: #000; user-select: none; }
+  .piano { position: relative; height: 70px; border-radius: 6px; overflow: hidden; background: #000; user-select: none; touch-action: none; cursor: pointer; }
   .piano .k { position: absolute; top: 0; }
   .piano .w { height: 100%; background: #e9ebf0; border-right: 1px solid #9aa0ad; }
   .piano .b { height: 60%; background: #1b1d24; border-radius: 0 0 2px 2px; z-index: 1; }
@@ -201,6 +201,7 @@
 
   .switch { display: inline-flex; align-items: center; gap: 8px; color: var(--dim); font-size: 13px; cursor: pointer; }
   .switch input { accent-color: var(--accent); width: 16px; height: 16px; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body class="offline">
@@ -208,7 +209,7 @@
   <h1>midi-visuals</h1>
   <span class="now"><b id="now-sketch">…</b> <span id="now-fps"></span></span>
   <span class="spacer"></span>
-  <label class="switch"><input type="checkbox" id="hud"> HUD in window</label>
+  <label class="switch"><input type="checkbox" id="hud"> HUD</label>
   <span class="pill"><span class="dot" id="conn-dot"></span><span id="conn">connecting…</span></span>
 </header>
 
@@ -221,7 +222,7 @@
       <div class="info" id="info"></div>
     </section>
 
-    <section>
+    <section id="controller-section">
       <h2>Controller <span class="side hint" id="last-moved"></span></h2>
       <div class="mpk">
         <div class="wheels" id="wheels"></div>
@@ -252,7 +253,7 @@
   </div>
 
   <div class="col">
-    <section>
+    <section id="notes-section">
       <h2>Notes from
         <span class="seg" style="margin-left:6px">
           <button id="src-midi">MIDI</button><button id="src-audio">Audio</button>
@@ -269,7 +270,7 @@
       <div class="hint" id="midi-port"></div>
     </section>
 
-    <section>
+    <section id="audio-section">
       <h2>Audio input</h2>
       <div class="field" style="margin-top:0">
         <label for="source">Listen to</label>
@@ -322,7 +323,20 @@ const touched = new Map();
 const isTouched = (key) => (touched.get(key) || 0) > performance.now();
 const touch = (key) => touched.set(key, performance.now() + 600);
 
+// The browser version hosts this page in a frame or a window of its own, and
+// answers calls directly. On the desktop the app's HTTP server does.
+const host = (() => {
+  for (const w of [window.parent !== window ? window.parent : null, window.opener]) {
+    try { if (w?.midiVisuals) return w.midiVisuals; } catch (_) { /* another site's window */ }
+  }
+  return null;
+})();
+
+// There the piano is an instrument, not just a display, so it goes near the top.
+if (host) $("controller-section").before($("notes-section"));
+
 async function send(cmd) {
+  if (host) { host.command(cmd); return; }
   try {
     await fetch("/api/cmd", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cmd) });
   } catch (_) { /* the next poll shows we're offline */ }
@@ -369,6 +383,7 @@ function buildPiano(LOW, HIGH) {
   let wi = 0;
   for (let n = LOW; n <= HIGH; n++) {
     const k = el("div", { title: noteName(n) });
+    k.dataset.note = n;
     if (isBlack(n)) {
       k.className = "k b";
       k.style.left = (wi * w - w * 0.32) + "%";
@@ -383,6 +398,29 @@ function buildPiano(LOW, HIGH) {
     $("piano").append(k);
   }
 }
+
+// Playing it: press and slide with the mouse or a finger. Lower on a key is louder.
+const fingers = new Map(); // pointer id → note
+function pointAt(e) {
+  const k = document.elementFromPoint(e.clientX, e.clientY)?.closest("#piano .k");
+  if (!k) return null;
+  const r = k.getBoundingClientRect();
+  return { note: Number(k.dataset.note), velocity: 0.45 + 0.55 * Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) };
+}
+function finger(e, at) {
+  const before = fingers.get(e.pointerId);
+  if (at?.note === before) return;
+  if (before !== undefined) send({ cmd: "note", note: before, velocity: 0, on: false });
+  if (at) {
+    fingers.set(e.pointerId, at.note);
+    send({ cmd: "note", ...at, on: true });
+  } else {
+    fingers.delete(e.pointerId);
+  }
+}
+$("piano").addEventListener("pointerdown", (e) => { e.preventDefault(); finger(e, pointAt(e)); });
+addEventListener("pointermove", (e) => { if (fingers.has(e.pointerId)) finger(e, pointAt(e) ?? undefined); });
+for (const up of ["pointerup", "pointercancel"]) addEventListener(up, (e) => finger(e, undefined));
 
 // ── Static controls ─────────────────────────────────────────────────────────
 $("keys-config").onclick = () =>
@@ -737,10 +775,12 @@ function renderNotes(s) {
   $("held").textContent = s.notes.length ? s.notes.map(noteName).join("  ") : "";
   $("midi-port").textContent = s.midi_port
     ? `MIDI port: ${s.midi_port}. Knobs always come from MIDI.`
-    : "No MIDI controller connected. Use the knob sliders on the left.";
+    : "No MIDI controller connected. Click the piano to play, and turn the knobs with the mouse.";
 }
 
 function renderAudio(s, sources) {
+  $("audio-section").hidden = $("src-audio").hidden = !s.has_audio;
+  if (!s.has_audio) return;
   // Source picker: monitors first, since visualising playback is the common case.
   if (changed("sources", [sources, s.source])) {
     const sel = $("source");
@@ -762,7 +802,7 @@ function renderAudio(s, sources) {
     sel.value = s.source || "";
     $("source-hint").textContent = sources.length
       ? "To visualise music you're playing, pick the output you're listening on under “Playing on this computer”."
-      : "Can't list sources (pactl not found). Choose a device with AUDIO_DEVICE=… when starting.";
+      : "No sources to choose from. On Linux this list needs pactl; AUDIO_DEVICE=… picks a device when starting.";
   }
 
   if (changed("engines", [s.engines, s.engine])) {
@@ -816,9 +856,14 @@ function setOnline(on) {
 
 async function poll() {
   try {
-    const r = await fetch("/api/state?since=" + logSeq, { cache: "no-store" });
-    if (!r.ok) throw new Error(r.status);
-    const data = await r.json();
+    let data;
+    if (host) {
+      data = host.state(logSeq);
+    } else {
+      const r = await fetch("/api/state?since=" + logSeq, { cache: "no-store" });
+      if (!r.ok) throw new Error(r.status);
+      data = await r.json();
+    }
     if (boot !== null && data.boot !== boot) {
       // The app restarted: its log starts over, and so does ours.
       $("log").replaceChildren();

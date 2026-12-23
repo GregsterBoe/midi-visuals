@@ -5,13 +5,37 @@ edition = "2024"
 
 [dependencies]
 nannou = "0.19"
-midir = "0.9"
 bytemuck = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+# `std::time` on the desktop; std's clock panics in the browser.
+web-time = "1"
+
+# Desktop: Linux, Windows, macOS.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+midir = "0.9"
 # cpal 0.17+ links alsa-sys 0.4, which conflicts with midir 0.9 (alsa-sys 0.3).
 cpal = "0.16"
 realfft = "3.5.0"
 ort = { version = "=2.0.0-rc.14", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-rustls", "api-22"] }
 hound = "3.5.1"
 tiny_http = "0.12.0"
-serde_json = "1"
-serde = { version = "1", features = ["derive"] }
+
+# Browser (`trunk serve`).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+nannou = { version = "0.19", features = ["wasm-experimental"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["console", "Storage", "Window"] }
+console_error_panic_hook = "0.1"
+
+# A debug build that is still fast enough to watch: the libraries (geometry,
+# FFT, renderer) are compiled optimised once, and our own code lightly.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"

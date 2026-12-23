@@ -13,16 +13,12 @@
 
 use std::time::{Duration, Instant};
 
+use crate::midi::{note_name, NAMES};
+
 use super::onset::OnsetDetector;
 use super::resample::{DcBlocker, Resampler};
 use super::tracker::Tracker;
 use super::{build_engine, engine_index, AudioInput, DEFAULT_GATE_DB, ENGINES};
-
-const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-
-pub fn note_name(n: u8) -> String {
-    format!("{}{}", NAMES[n as usize % 12], n as i32 / 12 - 1)
-}
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let path = args.first().ok_or("usage: --probe <file.wav> [engine|all] [gate_db]")?;

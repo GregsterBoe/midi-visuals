@@ -16,7 +16,6 @@
 
 use std::collections::VecDeque;
 
-use crate::audio::onset::HOP_SECS;
 use crate::midi::{NoteEvent, NoteState};
 
 #[derive(Clone)]
@@ -60,6 +59,9 @@ pub enum Source {
     Midi,
     Audio,
 }
+
+/// Seconds per value of the audio onset envelope (`audio::onset`).
+pub const HOP_SECS: f32 = 0.01;
 
 // ── Tuning ──────────────────────────────────────────────────────────────────
 

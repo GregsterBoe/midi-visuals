@@ -7,15 +7,7 @@
 
 use std::process::Command;
 
-use serde::Serialize;
-
-#[derive(Clone, Serialize)]
-pub struct Source {
-    pub name: String,
-    pub description: String,
-    /// Monitors carry what an output is playing rather than a microphone.
-    pub monitor: bool,
-}
+use crate::panel::Source;
 
 /// Sources known to the sound server, or empty when `pactl` isn't available.
 pub fn sources() -> Vec<Source> {

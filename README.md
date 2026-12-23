@@ -2,6 +2,31 @@
 
 A MIDI-reactive visual synthesizer written in Rust using [Nannou](https://nannou.cc). Connect a MIDI controller and watch knobs and keys drive real-time visuals.
 
+It runs as a desktop app (Linux, Windows) and in the browser, from the same code.
+
+| | Browser | Desktop |
+|---|---|---|
+| Sketches, layers, presets, control panel | yes | yes |
+| MIDI keyboard and controller | Chrome, Edge, Firefox | yes |
+| Notes from audio (microphone, or what the computer plays) | not yet | yes |
+| Install | nothing | Rust, see [setup.md](setup.md) |
+
+## In the browser
+
+Open the page, connect a MIDI keyboard or start the demo. **Controls** (or `W`) opens the control
+panel beside the visuals, with a piano to click; **⧉** puts it in its own window, for a second
+screen. `?sketch=mandala` in the address starts on that sketch. Presets you save stay in your
+browser; the ones committed in `presets/` come with the page. It needs WebGL2.
+
+To work on it, install [Trunk](https://trunkrs.dev) once (`cargo install --locked trunk`), then:
+
+```
+trunk serve --open                                # rebuilds and reloads on every change
+trunk build --release && node web/smoke.mjs       # what CI runs; needs `npm install playwright`
+```
+
+CI publishes `master` to GitHub Pages once *Settings → Pages → Source* is set to *GitHub Actions*.
+
 ## Run
 
 ```
@@ -139,6 +164,9 @@ lower it with `-`. The models are vendored in `assets/models/` (SwiftF0: MIT, Ba
 Apache-2.0); the ONNX Runtime library is downloaded by the `ort` crate on the first build.
 
 ### Choosing the input
+
+On Windows, **Listen to** lists the microphones and the outputs; pick the output you listen on to
+visualise what the computer is playing. The rest of this section is about Linux.
 
 The easiest way is the **Listen to** menu in the control panel: it lists every PipeWire/Pulse
 source, and the level meter shows straight away whether the chosen one carries sound. To
@@ -295,7 +323,7 @@ HUD shows ring count and active modes.
 ## Requirements
 
 - Rust (stable)
-- A connected MIDI controller
+- A MIDI controller, or the panel's piano and knobs
 - Linux: `libasound2-dev` for MIDI (`sudo apt install libasound2-dev`)
 
 ### Monitoring raw MIDI input

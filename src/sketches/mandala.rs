@@ -1,8 +1,8 @@
+use crate::chords::{tension, Chord};
 use crate::midi::{MidiState, NoteState};
 use crate::sketches::{flag_suffix, smoothstep, Envelope, Param, Sketch, Smoothed, Stream, StreamParams, LAYER_HUE_SHIFT};
 use nannou::prelude::*;
 use std::cell::Cell;
-use std::collections::HashSet;
 
 // All four are kept per stream and follow the tune target.
 const PARAMS: &[Param] = &[
@@ -70,43 +70,7 @@ struct Ghost {
 
 // ── Music theory ──────────────────────────────────────────────────────────────
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum ChordKind { Major, Minor, Diminished, Augmented, Dom7th, Other }
-
-impl ChordKind {
-    fn symmetry(self) -> usize {
-        match self {
-            Self::Major      =>  8,
-            Self::Minor      =>  6,
-            Self::Diminished => 12,
-            Self::Augmented  =>  4,
-            Self::Dom7th     => 16,
-            Self::Other      =>  5,
-        }
-    }
-
-    fn hue(self, base: f32) -> f32 {
-        match self {
-            Self::Major      => 0.10,
-            Self::Minor      => 0.65,
-            Self::Diminished => 0.80,
-            Self::Augmented  => 0.48,
-            Self::Dom7th     => 0.98,
-            Self::Other      => base,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Major      => "Maj  8×",
-            Self::Minor      => "Min  6×",
-            Self::Diminished => "Dim 12×",
-            Self::Augmented  => "Aug  4×",
-            Self::Dom7th     => "Dom7 16×",
-            Self::Other      => "—",
-        }
-    }
-
+impl Chord {
     fn ring_specs(self) -> Vec<RingSpec> {
         let hy = |ratio: f32, pen: f32, loops: u32| PetalForm::Hypotrochoid { ratio, pen, loops };
         let ro = |k: f32| PetalForm::Rose { k };
@@ -153,47 +117,6 @@ impl ChordKind {
                 rs(0.56, 2.0, PetalForm::Spike,   0.4, 0.6, 0.22, 0.15, 0.68, 0.45, false),
             ],
         }
-    }
-}
-
-fn detect_chord(notes: &[NoteState; 128]) -> ChordKind {
-    let mut classes: Vec<u8> = (0u8..128)
-        .filter(|&n| notes[n as usize].on)
-        .map(|n| n % 12)
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    classes.sort_unstable();
-    if classes.len() < 3 { return ChordKind::Other; }
-    let root = classes[0];
-    let ivs: Vec<u8> = classes.iter().map(|&c| (c + 12 - root) % 12).collect();
-    let has = |n: u8| ivs.contains(&n);
-    if has(4) && has(7) && has(10) { return ChordKind::Dom7th; }
-    if has(3) && has(6)            { return ChordKind::Diminished; }
-    if has(4) && has(8)            { return ChordKind::Augmented; }
-    if has(4) && has(7)            { return ChordKind::Major; }
-    if has(3) && has(7)            { return ChordKind::Minor; }
-    ChordKind::Other
-}
-
-fn tension(notes: &[NoteState; 128]) -> f32 {
-    let held: Vec<u8> = (0..128u8).filter(|&n| notes[n as usize].on).collect();
-    if held.len() < 2 { return 0.0; }
-    let min_c = held
-        .iter()
-        .enumerate()
-        .flat_map(|(i, &a)| held[i + 1..].iter().map(move |&b| consonance(b.wrapping_sub(a))))
-        .fold(1.0f32, f32::min);
-    1.0 - min_c
-}
-
-fn consonance(s: u8) -> f32 {
-    match s % 12 {
-        0  => 1.00, 7  => 0.85, 5  => 0.80,
-        4  => 0.70, 3  => 0.65, 9  => 0.60,
-        8  => 0.55, 2  => 0.35, 10 => 0.30,
-        11 => 0.15, 1  => 0.10, 6  => 0.00,
-        _  => 0.50,
     }
 }
 
@@ -286,7 +209,7 @@ struct RingStyle { hue: f32, sat: f32, stretch: f32, alpha: f32 }
 // ── Sketch ────────────────────────────────────────────────────────────────────
 
 pub struct Mandala {
-    chord:           ChordKind,
+    chord:           Chord,
     symmetry:        usize,
     current_specs:   Vec<RingSpec>,
     /// The current form fades in from 0 after a chord change.
@@ -322,7 +245,7 @@ pub struct Mandala {
 
 impl Mandala {
     pub fn new() -> Self {
-        let chord = ChordKind::Other;
+        let chord = Chord::Other;
         Self {
             chord,
             symmetry:        chord.symmetry(),
@@ -358,7 +281,7 @@ impl Mandala {
     fn hue(&self) -> f32 { self.s_hue.value.rem_euclid(1.0) }
 
     /// Takes on `chord`'s form: the current one fades out as a ghost.
-    fn set_chord(&mut self, chord: ChordKind) {
+    fn set_chord(&mut self, chord: Chord) {
         if self.form_alpha > 0.01 {
             let specs = std::mem::take(&mut self.current_specs);
             self.ghosts.push(Ghost {
@@ -635,8 +558,8 @@ impl Sketch for Mandala {
 
         if music.chord_changed {
             self.set_lissajous(lissajous_ratio(&music.held));
-            let new_chord = detect_chord(&music.held);
-            if new_chord != ChordKind::Other && new_chord != self.chord {
+            let new_chord = Chord::detect(&music.held);
+            if new_chord != Chord::Other && new_chord != self.chord {
                 let old_sym = self.symmetry;
                 self.set_chord(new_chord);
                 self.flash_hue = new_chord.hue(self.p_hue);
@@ -761,7 +684,7 @@ impl Sketch for Mandala {
             Key::T => self.tunes.target = self.tunes.target.next(),
             // Back to the plain form, fading rather than cutting.
             Key::R => {
-                self.set_chord(ChordKind::Other);
+                self.set_chord(Chord::Other);
                 self.set_lissajous((1, 1));
             }
             _ => {}

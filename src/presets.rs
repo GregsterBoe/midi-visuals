@@ -1,7 +1,5 @@
-use std::fs;
-use std::path::PathBuf;
-
 use crate::midi::{Control, KeyRange};
+use crate::storage;
 
 /// CC number for the knob that scrolls through presets. Change this to match
 /// your controller's last/scroll knob.
@@ -14,14 +12,13 @@ pub struct Preset {
 
 pub struct PresetStore {
     pub list: Vec<Preset>,
-    path: PathBuf,
+    file: String,
 }
 
 impl PresetStore {
     pub fn load(sketch_name: &str) -> Self {
-        let path = PathBuf::from("presets").join(format!("{}.txt", sketch_name));
-        let mut store = Self { list: Vec::new(), path };
-        if let Ok(text) = fs::read_to_string(&store.path) {
+        let mut store = Self { list: Vec::new(), file: format!("{sketch_name}.txt") };
+        if let Some(text) = storage::read(&store.file) {
             let mut lines = text.lines();
             loop {
                 let name = match lines.next() {
@@ -48,7 +45,6 @@ impl PresetStore {
     }
 
     pub fn save(&self) {
-        let _ = fs::create_dir_all(self.path.parent().unwrap());
         let mut out = String::new();
         for p in &self.list {
             out.push_str(&p.name);
@@ -57,7 +53,7 @@ impl PresetStore {
             out.push_str(&vals.join(" "));
             out.push('\n');
         }
-        let _ = fs::write(&self.path, out);
+        storage::write(&self.file, &out);
     }
 
     /// Adds a new preset or overwrites an existing one with the same name.
@@ -86,21 +82,15 @@ impl Default for AudioSettings {
     }
 }
 
-const AUDIO_SETTINGS: &str = "presets/audio.json";
+const AUDIO_SETTINGS: &str = "audio.json";
 
 impl AudioSettings {
     pub fn load() -> Self {
-        fs::read_to_string(AUDIO_SETTINGS)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+        storage::read_json(AUDIO_SETTINGS)
     }
 
     pub fn save(&self) {
-        let _ = fs::create_dir_all("presets");
-        if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(AUDIO_SETTINGS, text);
-        }
+        storage::write_json(AUDIO_SETTINGS, self);
     }
 }
 
@@ -126,21 +116,15 @@ impl Default for ControllerLayout {
     }
 }
 
-const CONTROLLER_LAYOUT: &str = "presets/controller.json";
+const CONTROLLER_LAYOUT: &str = "controller.json";
 
 impl ControllerLayout {
     pub fn load() -> Self {
-        fs::read_to_string(CONTROLLER_LAYOUT)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+        storage::read_json(CONTROLLER_LAYOUT)
     }
 
     pub fn save(&self) {
-        let _ = fs::create_dir_all("presets");
-        if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(CONTROLLER_LAYOUT, text);
-        }
+        storage::write_json(CONTROLLER_LAYOUT, self);
     }
 
     /// Puts `control` in a slot (wheels first, then knobs, then pads). If
@@ -157,19 +141,13 @@ impl ControllerLayout {
     }
 }
 
-const KEYBOARD: &str = "presets/keyboard.json";
+const KEYBOARD: &str = "keyboard.json";
 
 /// The keyboard's range, as set from the panel; an 88-key piano until then.
 pub fn load_keys() -> KeyRange {
-    fs::read_to_string(KEYBOARD)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+    storage::read_json(KEYBOARD)
 }
 
 pub fn save_keys(keys: KeyRange) {
-    let _ = fs::create_dir_all("presets");
-    if let Ok(text) = serde_json::to_string_pretty(&keys) {
-        let _ = fs::write(KEYBOARD, text);
-    }
+    storage::write_json(KEYBOARD, &keys);
 }

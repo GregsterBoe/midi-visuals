@@ -1,9 +1,9 @@
-use crate::midi::{MidiState, NoteState};
+use crate::chords::{tension, Chord};
+use crate::midi::MidiState;
 use crate::sketches::{flag_suffix, smoothstep, zodiac_points, Param, Sketch, Smoothed, Stream, StreamParams, LAYER_HUE_SHIFT};
 use nannou::prelude::*;
 use nannou::rand::{thread_rng, Rng};
 use std::cell::Cell;
-use std::collections::HashSet;
 
 // Everything but the barrage rate is kept per stream and follows the tune
 // target; the barrage rate only drives the layer.
@@ -53,87 +53,6 @@ fn hsl_to_lin(h: f32, s: f32, l: f32, a: f32) -> LinSrgba {
     LinSrgba::new(r, g, b, a)
 }
 
-// ── Music theory ──────────────────────────────────────────────────────────────
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum ChordQuality {
-    Major,
-    Minor,
-    Diminished,
-    Augmented,
-    Dom7th,
-    Other,
-}
-
-impl ChordQuality {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Major      => "major",
-            Self::Minor      => "minor",
-            Self::Diminished => "dim",
-            Self::Augmented  => "aug",
-            Self::Dom7th     => "dom7",
-            Self::Other      => "",
-        }
-    }
-}
-
-fn detect_chord(notes: &[NoteState; 128]) -> ChordQuality {
-    let mut classes: Vec<u8> = (0u8..128)
-        .filter(|&n| notes[n as usize].on)
-        .map(|n| n % 12)
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    classes.sort_unstable();
-    if classes.len() < 3 {
-        return ChordQuality::Other;
-    }
-    let root = classes[0];
-    let intervals: Vec<u8> = classes.iter().map(|&c| (c + 12 - root) % 12).collect();
-    let has = |n: u8| intervals.contains(&n);
-    // Check most-specific patterns first
-    if has(4) && has(7) && has(10) { return ChordQuality::Dom7th; }
-    if has(3) && has(6)            { return ChordQuality::Diminished; }
-    if has(4) && has(8)            { return ChordQuality::Augmented; }
-    if has(4) && has(7)            { return ChordQuality::Major; }
-    if has(3) && has(7)            { return ChordQuality::Minor; }
-    ChordQuality::Other
-}
-
-fn consonance_score(semitones: u8) -> f32 {
-    match semitones % 12 {
-        0  => 1.00,   // unison / octave
-        7  => 0.85,   // perfect 5th
-        5  => 0.80,   // perfect 4th
-        4  => 0.70,   // major 3rd
-        3  => 0.65,   // minor 3rd
-        9  => 0.60,   // major 6th
-        8  => 0.55,   // minor 6th
-        2  => 0.35,   // major 2nd
-        10 => 0.30,   // minor 7th
-        11 => 0.15,   // major 7th
-        1  => 0.10,   // minor 2nd
-        6  => 0.00,   // tritone
-        _  => 0.50,
-    }
-}
-
-fn tension_from_notes(notes: &[NoteState; 128]) -> f32 {
-    let held: Vec<u8> = (0u8..128).filter(|&n| notes[n as usize].on).collect();
-    if held.len() < 2 {
-        return 0.0;
-    }
-    let min_cons = held
-        .iter()
-        .enumerate()
-        .flat_map(|(i, &a)| {
-            held[i + 1..].iter().map(move |&b| consonance_score(b.wrapping_sub(a)))
-        })
-        .fold(1.0f32, f32::min);
-    1.0 - min_cons
-}
-
 // ── Burst forms ───────────────────────────────────────────────────────────────
 
 /// Particle emission pattern for a shell burst.
@@ -159,7 +78,7 @@ impl BurstForm {
     }
 
     /// Chord-quality override — currently disabled (animals always used).
-    fn from_chord(_q: ChordQuality) -> Option<Self> {
+    fn from_chord(_q: Chord) -> Option<Self> {
         None
     }
 
@@ -222,17 +141,6 @@ impl BurstForm {
     }
 }
 
-fn chord_hue(quality: ChordQuality, base_hue: f32) -> f32 {
-    match quality {
-        ChordQuality::Major      => 0.10,  // warm gold
-        ChordQuality::Minor      => 0.65,  // blue-violet
-        ChordQuality::Diminished => 0.80,  // deep magenta
-        ChordQuality::Augmented  => 0.48,  // alien cyan
-        ChordQuality::Dom7th     => 0.98,  // blood red — craves resolution
-        ChordQuality::Other      => base_hue,
-    }
-}
-
 // ── Structs ───────────────────────────────────────────────────────────────────
 
 struct Shell {
@@ -272,8 +180,8 @@ pub struct Fireworks {
     clearing: f32,
     s_tension: Smoothed,
     form_index: usize,           // cycles BurstForm for single-note bursts
-    prev_chord: ChordQuality,    // previous frame — used for V7→I detection
-    current_chord: ChordQuality, // for HUD
+    prev_chord: Chord,    // previous frame — used for V7→I detection
+    current_chord: Chord, // for HUD
     current_tension: f32,        // for HUD and shell jitter
     last_form: BurstForm,        // for HUD
 }
@@ -293,8 +201,8 @@ impl Fireworks {
             clearing: 0.0,
             s_tension: Smoothed::new(0.0, 2.0),
             form_index: 0,
-            prev_chord: ChordQuality::Other,
-            current_chord: ChordQuality::Other,
+            prev_chord: Chord::Other,
+            current_chord: Chord::Other,
             current_tension: 0.0,
             last_form: BurstForm::cycle(0),
         }
@@ -407,12 +315,12 @@ impl Sketch for Fireworks {
 
         // Music theory — from the steady chord, which only changes on a beat
         let music = &midi.music;
-        let chord = detect_chord(&music.held);
-        let tension = self.s_tension.drive(tension_from_notes(&music.held), dt);
+        let chord = Chord::detect(&music.held);
+        let tension = self.s_tension.drive(tension(&music.held), dt);
         // V7→I: dom7 resolving to major or minor triggers a grand finale
         let trigger_finale = music.chord_changed
-            && self.prev_chord == ChordQuality::Dom7th
-            && (chord == ChordQuality::Major || chord == ChordQuality::Minor);
+            && self.prev_chord == Chord::Dom7th
+            && (chord == Chord::Major || chord == Chord::Minor);
         self.current_chord = chord;
         self.current_tension = tension;
 
@@ -424,7 +332,7 @@ impl Sketch for Fireworks {
             } else {
                 0.0
             };
-            let shell_hue = (chord_hue(chord, base_hue) + hue_offset).rem_euclid(1.0);
+            let shell_hue = (chord.hue(base_hue) + hue_offset).rem_euclid(1.0);
             self.launch(x, shell_hue, ev.velocity, BurstForm::from_chord(chord), Stream::Auto, &mut rng);
         }
 
@@ -470,7 +378,7 @@ impl Sketch for Fireworks {
             let mega = Shell {
                 pos: Vec2::ZERO,
                 vel: Vec2::ZERO,
-                hue: chord_hue(chord, base_hue),
+                hue: chord.hue(base_hue),
                 burst_vel: 700.0,
                 burst_count: mega_count,
                 fuse: 0.0,
