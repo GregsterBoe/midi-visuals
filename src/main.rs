@@ -1,20 +1,29 @@
 #[macro_use]
-mod web;
+mod panel;
+#[cfg(not(target_arch = "wasm32"))]
 mod audio;
+#[cfg(target_arch = "wasm32")]
+#[path = "audio/browser.rs"]
+mod audio;
+#[cfg(target_arch = "wasm32")]
+mod browser;
+mod chords;
 mod midi;
 mod music;
 mod presets;
+mod quality;
 mod sketches;
+mod storage;
 
 use audio::AudioInput;
-use midi::{KeyRange, MidiState, NoteEvent};
-use midir::MidiInputConnection;
+use midi::{note_name, KeyRange, MidiState, NoteEvent};
 use nannou::prelude::*;
 use presets::{AudioSettings, ControllerLayout, PresetStore};
 use sketches::{registry, Sketch, SketchFactory};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-use web::{AudioStatus, Command, Panel, ParamStatus, Status};
+use std::time::Duration;
+use web_time::Instant;
+use panel::{AudioStatus, Command, Panel, ParamStatus, Status};
 
 #[derive(Clone, Copy, PartialEq)]
 enum InputSource {
@@ -45,6 +54,12 @@ enum PresetMode {
     Naming { buf: String, skip: bool },
 }
 
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    browser::run();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let tool = match args.get(1).map(String::as_str) {
@@ -77,7 +92,7 @@ fn print_sketch_info(sketch: &dyn Sketch) {
 
 struct Model {
     midi_state: Arc<Mutex<MidiState>>,
-    _midi_conns: Vec<MidiInputConnection<()>>,
+    _midi_conns: midi::Connections,
     active: Box<dyn Sketch>,
     prev_ccs: [f32; 128],
     sketch_idx: usize,
@@ -104,8 +119,9 @@ struct Model {
     settings_changed: Option<Instant>,
     last_input: InputSource,
     last_notes_on: [bool; 128],
-    midi_port: Option<String>,
     panel: Option<Panel>,
+    /// When the panel last got a status.
+    published: Instant,
     /// Where each control sits on the controller, for the panel's drawing.
     layout: ControllerLayout,
     fps: f32,
@@ -127,6 +143,7 @@ struct Model {
     key_setup: Option<KeySetup>,
 }
 
+const MAX_FRAME_SECS: f32 = 0.25;
 /// Knobs glide at this rate (1/s): 63% of the way in 70 ms.
 const GLIDE_RATE: f32 = 14.0;
 /// After a preset load: 63% in 0.4 s, back to `GLIDE_RATE` over ~2 s.
@@ -136,26 +153,34 @@ const GLIDE_RECOVER: f32 = 6.0;
 const FADE_OUT_SECS: f32 = 0.35;
 const FADE_IN_SECS: f32 = 0.6;
 
-fn model(app: &App) -> Model {
+fn window(app: &App) -> window::Builder<'_> {
     app.new_window()
+        .title("midi-visuals")
         .size(800, 600)
         .view(view)
         .key_pressed(key_pressed)
         .received_character(received_character)
-        .build()
-        .unwrap();
+}
 
+#[cfg(not(target_arch = "wasm32"))]
+fn model(app: &App) -> Model {
+    window(app).build().unwrap();
+    init(std::env::args().skip(1).collect())
+}
+
+fn init(args: Vec<String>) -> Model {
     // Positional arg picks the sketch; `--audio` starts on audio input and
     // `--engine=<name>` picks the pitch engine. The control panel serves on
     // `--port=<n>` (default 7878), `--open` opens it, `--no-panel` disables it.
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let panel = if args.iter().any(|a| a == "--no-panel") {
         None
     } else {
         let port = args.iter().find_map(|a| a.strip_prefix("--port=")).and_then(|p| p.parse().ok());
-        match Panel::start(port.unwrap_or(web::DEFAULT_PORT)) {
+        match Panel::start(port.unwrap_or(panel::DEFAULT_PORT)) {
             Ok(p) => {
-                log_info!("Control panel: {}  (W opens it)", p.url);
+                if !p.url.is_empty() {
+                    log_info!("Control panel: {}  (W opens it)", p.url);
+                }
                 Some(p)
             }
             Err(e) => {
@@ -165,7 +190,7 @@ fn model(app: &App) -> Model {
         }
     };
 
-    let (midi_state, midi_conns, midi_port) = midi::start();
+    let (midi_state, midi_conns) = midi::start();
     let reg = registry();
 
     let settings = AudioSettings::load();
@@ -217,8 +242,8 @@ fn model(app: &App) -> Model {
         settings_changed: None,
         last_input: InputSource::Midi,
         last_notes_on: [false; 128],
-        midi_port,
         panel,
+        published: Instant::now(),
         layout: ControllerLayout::load(),
         fps: 0.0,
         music: music::Analyzer::new(),
@@ -232,6 +257,11 @@ fn model(app: &App) -> Model {
         keys: presets::load_keys(),
         key_setup: None,
     };
+    if cfg!(target_arch = "wasm32") {
+        model.show_hud = false;
+        model.open_knobs();
+        model.glide_ccs = model.prev_ccs;
+    }
     if args.iter().any(|a| a == "--audio") {
         model.set_input(InputSource::Audio);
     }
@@ -322,6 +352,25 @@ impl Model {
         self.presets = PresetStore::load(self.active.name());
         self.preset_idx = 0;
         self.preset_scroll_accum = 0.0;
+        self.open_knobs();
+    }
+
+    /// Visitors to the web version rarely have a controller, and with every
+    /// knob at zero the sketches are small and slow. Until a real knob is
+    /// moved, each sketch opens with values that suit it.
+    fn open_knobs(&mut self) {
+        let knobs = matches!(self.midi_state.lock().unwrap().last_control, Some(midi::Control::Cc(_)));
+        if !cfg!(target_arch = "wasm32") || knobs {
+            return;
+        }
+        let mut ccs = [0.5; 128];
+        match self.active.name() {
+            "cardano" if !self.presets.list.is_empty() => ccs = self.presets.list[0].ccs,
+            "mandala" => (ccs[25], ccs[26]) = (0.95, 0.75),
+            "rings" => (ccs[25], ccs[26], ccs[28]) = (0.2, 0.25, 0.2),
+            _ => {}
+        }
+        self.set_ccs(ccs);
     }
 
     fn set_ccs(&mut self, ccs: [f32; 128]) {
@@ -371,6 +420,9 @@ impl Model {
                 }
             }
             Command::Bend { value } => self.midi_state.lock().unwrap().pitch_bend = value.clamp(0.0, 1.0),
+            Command::Note { note, velocity, on } => {
+                self.midi_state.lock().unwrap().note(note, velocity.clamp(0.0, 1.0), on);
+            }
             Command::Assign { slot, control } => {
                 self.layout.assign(slot, control);
                 self.layout.save();
@@ -411,8 +463,8 @@ impl Model {
         presets::save_keys(keys);
         log_info!(
             "Keyboard: {} to {} ({} keys)",
-            audio::probe::note_name(keys.low),
-            audio::probe::note_name(keys.high),
+            note_name(keys.low),
+            note_name(keys.high),
             keys.high - keys.low + 1,
         );
     }
@@ -423,7 +475,7 @@ impl Model {
             match self.key_setup {
                 Some(KeySetup::Low) => {
                     self.key_setup = Some(KeySetup::High { low: ev.note });
-                    log_info!("Keyboard setup: lowest key {}; now press the highest", audio::probe::note_name(ev.note));
+                    log_info!("Keyboard setup: lowest key {}; now press the highest", note_name(ev.note));
                 }
                 // The same key again is a double press, not a one-key keyboard.
                 Some(KeySetup::High { low }) if ev.note != low => {
@@ -477,8 +529,13 @@ impl Model {
         }
     }
 
-    fn publish_status(&self, midi: &MidiState) {
+    fn publish_status(&mut self, midi: &MidiState) {
         let Some(panel) = &self.panel else { return };
+        // The page polls ~10 times a second, so a snapshot per frame is wasted.
+        if self.published.elapsed() < Duration::from_millis(40) {
+            return;
+        }
+        self.published = Instant::now();
         let audio = self.audio.as_ref().map(|a| {
             let s = a.state.lock().unwrap();
             AudioStatus {
@@ -490,6 +547,7 @@ impl Model {
             }
         });
         let status = Status {
+            has_audio: audio::AVAILABLE,
             sketches: self.registry.iter().map(|(n, _)| *n).collect(),
             sketch: self.sketch_idx,
             info: self.active.hud_info(),
@@ -512,7 +570,7 @@ impl Model {
             bpm: self.music_hud.1,
             beats: self.beats,
             audio_on: self.input == InputSource::Audio,
-            midi_port: self.midi_port.clone(),
+            midi_port: midi.port.clone(),
             midi_active: self.last_midi_t.elapsed() < Duration::from_millis(500),
             notes: (0..128u8).filter(|&n| midi.notes[n as usize].on).collect(),
             keys: self.keys,
@@ -527,7 +585,7 @@ impl Model {
             audio,
             audio_error: self.audio_error.clone(),
         };
-        *panel.status.lock().unwrap() = status;
+        panel.publish(status);
     }
 }
 
@@ -565,7 +623,11 @@ fn key_pressed(_app: &App, model: &mut Model, key: Key) {
 }
 
 fn update(app: &App, model: &mut Model, update: Update) {
-    let dt = update.since_last.secs() as f32;
+    // A stall (a hidden browser tab, a dragged window) counts as one longish
+    // frame, so simulations carry on instead of leaping.
+    let dt = (update.since_last.secs() as f32).min(MAX_FRAME_SECS);
+    #[cfg(target_arch = "wasm32")]
+    browser::fit_canvas(app);
     model.fps = app.fps();
     if let Some(cmds) = model.panel.as_ref().map(Panel::commands) {
         for cmd in cmds {
@@ -723,7 +785,7 @@ fn input_hud(model: &Model) -> Vec<(String, Srgb<u8>)> {
             }
             let busy = if s.load > 0.8 { " BUSY" } else { "" };
             lines.push((format!("{:.0}dB gate {:.0} cpu {:.0}%{busy}", s.level_db, a.gate_db(), s.load * 100.0), DIMGRAY));
-            let held: Vec<String> = (0..128u8).filter(|&n| s.notes[n as usize].on).map(audio::probe::note_name).collect();
+            let held: Vec<String> = (0..128u8).filter(|&n| s.notes[n as usize].on).map(note_name).collect();
             if !held.is_empty() {
                 lines.push((held.join(" "), WHITE));
             }
@@ -744,6 +806,12 @@ fn input_hud(model: &Model) -> Vec<(String, Srgb<u8>)> {
 fn view(app: &App, model: &Model, frame: Frame) {
     let draw = app.draw();
     let win = app.window_rect();
+
+    {
+        let dqp = frame.device_queue_pair();
+        let mut encoder = frame.command_encoder();
+        model.active.render_offscreen(dqp.device(), dqp.queue(), &mut *encoder, win);
+    }
 
     draw.background().color(BLACK);
     model.active.view(&draw, win);
@@ -827,7 +895,7 @@ fn view(app: &App, model: &Model, frame: Frame) {
         }
 
         if let Some(p) = &model.panel {
-            draw.text(&format!("[W] panel {}", p.url.trim_start_matches("http://")))
+            draw.text(&format!("[W] panel  {}", p.url.trim_start_matches("http://")))
                 .color(DIMGRAY)
                 .font_size(12)
                 .x_y(hud_x + 95.0, next_y)

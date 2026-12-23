@@ -3,3 +3,6 @@
 # Per-machine audio input and controller layout, written by the control panel
 presets/audio.json
 presets/controller.json
+
+# Browser build
+/dist

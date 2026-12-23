@@ -57,6 +57,15 @@ vulkaninfo
   - Select **C++ build tools** under "Other Tools and Frameworks"
 - Install Rust via [rustup.rs](https://rustup.rs)
 - Vulkan is supported out of the box with any recent GPU driver
+- Then, in PowerShell:
+
+```powershell
+git clone https://github.com/GregsterBoe/midi-visuals
+cd midi-visuals
+cargo run                        # the desktop app
+cargo install --locked trunk     # once, for the browser version
+trunk serve --open
+```
 
 ---
 
@@ -183,7 +192,13 @@ midi-visuals/
   src/
     main.rs          ← launcher, sketch switcher (Tab), HUD (H), preset system (S/Enter)
     midi.rs          ← shared MIDI input layer (midir)
-    web.rs           ← control panel server (page in assets/panel.html), log_info!/log_warn!
+    panel/          ← control panel: messages and log_info!/log_warn! (page in assets/panel.html)
+      server.rs     ←   desktop: HTTP server on 127.0.0.1
+      browser.rs    ←   browser: called by the page directly
+    browser.rs      ← browser entry point; the page around it is in web/
+    storage.rs      ← preset and settings files, or the browser's local storage
+    chords.rs       ← chord quality and tension, shared by the sketches
+    quality.rs      ← lowers a heavy shader's resolution on slow GPUs
     audio/           ← audio note input (A toggles, E cycles engine)
       mod.rs         ← cpal capture, worker thread, AudioState, engine registry
       tracker.rs     ← per-frame note activations → note on/off events

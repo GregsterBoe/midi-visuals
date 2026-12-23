@@ -9,7 +9,8 @@ mod basic_pitch;
 mod dsp_poly;
 pub mod onset;
 pub mod probe;
-pub mod pulse;
+#[cfg(target_os = "linux")]
+mod pulse;
 mod resample;
 mod swift_f0;
 mod tracker;
@@ -24,10 +25,13 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 
 use crate::midi::{push_event, NoteEvent, NoteState};
+use crate::panel::Source;
 use onset::OnsetDetector;
 use resample::{DcBlocker, Resampler};
 use tracker::Tracker;
 
+/// Whether this build can take notes from audio.
+pub const AVAILABLE: bool = true;
 pub const ENGINES: [&str; 3] = ["basic-pitch", "swift-f0", "dsp-poly"];
 pub const DEFAULT_GATE_DB: f32 = -50.0;
 /// Onset values kept when nobody reads them (2 s).
@@ -133,18 +137,25 @@ impl AudioInput {
                 .find(|d| d.name().map(|n| if exact { n == w } else { n.contains(w) }).unwrap_or(false)))
         };
         let pulse = match source {
-            Some(_) => {
+            Some(_) if cfg!(target_os = "linux") => {
                 let d = find("pulse", true)?;
                 if d.is_none() {
                     log_warn!("No ALSA 'pulse' device, so the chosen source can't be used. Using the default input.");
                 }
                 d
             }
-            None => None,
+            _ => None,
         };
         let moving = pulse.is_some();
         let wanted = std::env::var("AUDIO_DEVICE").ok();
-        let device = match (pulse, &wanted) {
+        let named = source.filter(|_| cfg!(not(target_os = "linux"))).and_then(|name| {
+            let found = device_named(&host, name);
+            if found.is_none() {
+                log_warn!("Audio source '{name}' isn't there any more. Using the default input.");
+            }
+            found
+        });
+        let device = match (pulse.or(named), &wanted) {
             (Some(d), _) => d,
             (None, Some(w)) => find(w, false)?.ok_or_else(|| format!("no input device matching AUDIO_DEVICE='{w}'"))?,
             (None, None) => host.default_input_device().ok_or("no default audio input device")?,
@@ -154,7 +165,11 @@ impl AudioInput {
             println!("Audio inputs (pick with AUDIO_DEVICE=<substring>): {}", names.join(" | "));
         }
         let device_name = device.name().unwrap_or_else(|_| "unknown".into());
-        let config = device.default_input_config().map_err(|e| e.to_string())?;
+        // An output has no input config: capturing it records what it plays.
+        let config = device
+            .default_input_config()
+            .or_else(|e| device.default_output_config().map_err(|_| e))
+            .map_err(|e| e.to_string())?;
         let rate = config.sample_rate().0;
         let channels = config.channels() as usize;
         let channel = std::env::var("AUDIO_CHANNEL")
@@ -218,12 +233,50 @@ impl AudioInput {
 
 /// Moves the stream in the background: it has to register with the sound
 /// server first, and the render thread shouldn't wait for that.
+#[cfg(target_os = "linux")]
 fn move_to_source(source: &str) {
     let source = source.to_string();
     std::thread::spawn(move || match pulse::move_to(&source) {
         Ok(()) => log_info!("Audio source: {source}"),
         Err(e) => log_warn!("Couldn't switch audio source: {e}"),
     });
+}
+
+/// Only `pulse` streams move; elsewhere capture restarts on the new device.
+#[cfg(not(target_os = "linux"))]
+fn move_to_source(_source: &str) {}
+
+/// The inputs the panel offers. Linux asks the sound server, since cpal only
+/// sees ALSA devices there.
+#[cfg(target_os = "linux")]
+pub fn sources() -> Vec<Source> {
+    pulse::sources()
+}
+
+/// The inputs the panel offers. On Windows an output can be captured too
+/// (WASAPI loopback), which visualises whatever the computer is playing.
+#[cfg(not(target_os = "linux"))]
+pub fn sources() -> Vec<Source> {
+    let host = cpal::default_host();
+    let inputs = host.input_devices().into_iter().flatten().filter_map(|d| d.name().ok());
+    let mut out: Vec<Source> =
+        inputs.map(|name| Source { description: name.clone(), name, monitor: false }).collect();
+    if cfg!(windows) {
+        let outputs = host.output_devices().into_iter().flatten().filter_map(|d| d.name().ok());
+        out.extend(outputs.map(|n| Source { name: format!("{LOOPBACK}{n}"), description: n, monitor: true }));
+    }
+    out
+}
+
+/// Marks an output in a source name, which may be the name of an input too.
+const LOOPBACK: &str = "output:";
+
+fn device_named(host: &cpal::Host, name: &str) -> Option<cpal::Device> {
+    let is = |want: &str, d: &cpal::Device| d.name().is_ok_and(|n| n == want);
+    match name.strip_prefix(LOOPBACK) {
+        Some(output) => host.output_devices().ok()?.find(|d| is(output, d)),
+        None => host.input_devices().ok()?.find(|d| is(name, d)),
+    }
 }
 
 fn build_stream<T>(

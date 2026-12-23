@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+#[cfg(not(target_arch = "wasm32"))]
 use midir::{MidiInput, MidiInputConnection};
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +61,8 @@ impl KeyRange {
 
 #[derive(Clone)]
 pub struct MidiState {
+    /// The connected devices' names.
+    pub port: Option<String>,
     pub ccs: [f32; 128],
     pub notes: [NoteState; 128],
     pub recent_events: VecDeque<NoteEvent>,
@@ -85,11 +88,19 @@ impl MidiState {
     pub fn pitch(&self, note: u8) -> f32 {
         self.keys.pitch(note)
     }
+
+    /// A key went down or up.
+    pub fn note(&mut self, note: u8, velocity: f32, on: bool) {
+        let Some(state) = self.notes.get_mut(note as usize) else { return };
+        *state = NoteState { velocity, on };
+        push_event(&mut self.recent_events, NoteEvent { note, velocity, on });
+    }
 }
 
 impl Default for MidiState {
     fn default() -> Self {
         Self {
+            port: None,
             ccs: [0.0; 128],
             notes: [NoteState::default(); 128],
             recent_events: VecDeque::with_capacity(64),
@@ -104,16 +115,20 @@ impl Default for MidiState {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub type Connections = Vec<MidiInputConnection<()>>;
+
 /// Connects every hardware MIDI device, so a keyboard and a controller can be
-/// played together. Also returns the connected devices' names.
-pub fn start() -> (Arc<Mutex<MidiState>>, Vec<MidiInputConnection<()>>, Option<String>) {
+/// played together. They stay connected while the returned value lives.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn start() -> (Arc<Mutex<MidiState>>, Connections) {
     let state = Arc::new(Mutex::new(MidiState::default()));
 
     let midi_in = match MidiInput::new("midi-visuals") {
         Ok(m) => m,
         Err(e) => {
             log_warn!("Failed to create MIDI input: {e}. Continuing without MIDI.");
-            return (state, Vec::new(), None);
+            return (state, Vec::new());
         }
     };
 
@@ -133,7 +148,7 @@ pub fn start() -> (Arc<Mutex<MidiState>>, Vec<MidiInputConnection<()>>, Option<S
     }
     if wanted.is_empty() {
         log_info!("No MIDI devices found. Continuing without MIDI.");
-        return (state, Vec::new(), None);
+        return (state, Vec::new());
     }
 
     let mut conns = Vec::new();
@@ -173,9 +188,54 @@ pub fn start() -> (Arc<Mutex<MidiState>>, Vec<MidiInputConnection<()>>, Option<S
 
     if conns.is_empty() {
         log_warn!("Could not connect to any MIDI device. Continuing without MIDI.");
-        return (state, conns, None);
+        return (state, conns);
     }
-    (state, conns, Some(names.join(" + ")))
+    state.lock().unwrap().port = Some(names.join(" + "));
+    (state, conns)
+}
+
+/// In the browser, the page's script owns the MIDI devices and passes what
+/// they send to `browser::midi_message`.
+#[cfg(target_arch = "wasm32")]
+pub type Connections = ();
+
+#[cfg(target_arch = "wasm32")]
+pub fn start() -> (Arc<Mutex<MidiState>>, Connections) {
+    (Arc::clone(&browser::STATE), ())
+}
+
+#[cfg(target_arch = "wasm32")]
+mod browser {
+    use super::*;
+    use std::sync::LazyLock;
+    use wasm_bindgen::prelude::*;
+
+    pub static STATE: LazyLock<Arc<Mutex<MidiState>>> = LazyLock::new(Default::default);
+
+    #[wasm_bindgen]
+    pub fn midi_message(message: &[u8]) {
+        handle_message(&STATE, message);
+    }
+
+    /// The names of the connected devices; empty when there are none.
+    #[wasm_bindgen]
+    pub fn midi_ports(names: &str) {
+        let port = (!names.is_empty()).then(|| names.to_string());
+        let mut s = STATE.lock().unwrap();
+        if port != s.port {
+            // A device pulled out mid-chord never sends its note-offs.
+            for note in 0..128u8 {
+                if s.notes[note as usize].on {
+                    s.note(note, 0.0, false);
+                }
+            }
+            s.port = port;
+            match &s.port {
+                Some(p) => log_info!("MIDI connected: {p}"),
+                None => log_info!("No MIDI device connected"),
+            }
+        }
+    }
 }
 
 fn handle_message(state: &Mutex<MidiState>, message: &[u8]) {
@@ -183,8 +243,9 @@ fn handle_message(state: &Mutex<MidiState>, message: &[u8]) {
         return;
     }
     let status = message[0];
-    let b1 = message[1] as usize;
-    let b2 = message[2];
+    // Data bytes are 7 bits; masking keeps a corrupt one from indexing out of range.
+    let b1 = (message[1] & 0x7F) as usize;
+    let b2 = message[2] & 0x7F;
     let mut s = state.lock().unwrap();
     if status & 0x0F == PAD_CHANNEL {
         let pad = b1 as u8;
@@ -227,22 +288,19 @@ fn handle_message(state: &Mutex<MidiState>, message: &[u8]) {
             s.control_moves += 1;
         }
         0x90 => {
-            let on = b2 > 0;
-            s.notes[b1] = NoteState { velocity: b2 as f32 / 127.0, on };
-            push_event(
-                &mut s.recent_events,
-                NoteEvent { note: b1 as u8, velocity: b2 as f32 / 127.0, on },
-            );
+            s.note(b1 as u8, b2 as f32 / 127.0, b2 > 0);
         }
         0x80 => {
-            s.notes[b1].on = false;
-            push_event(
-                &mut s.recent_events,
-                NoteEvent { note: b1 as u8, velocity: 0.0, on: false },
-            );
+            s.note(b1 as u8, 0.0, false);
         }
         _ => {}
     }
+}
+
+pub const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+pub fn note_name(n: u8) -> String {
+    format!("{}{}", NAMES[n as usize % 12], n as i32 / 12 - 1)
 }
 
 pub fn push_event(queue: &mut VecDeque<NoteEvent>, event: NoteEvent) {
@@ -250,4 +308,44 @@ pub fn push_event(queue: &mut VecDeque<NoteEvent>, event: NoteEvent) {
         queue.pop_front();
     }
     queue.push_back(event);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn play(messages: &[[u8; 3]]) -> MidiState {
+        let state = Mutex::new(MidiState::default());
+        for m in messages {
+            handle_message(&state, m);
+        }
+        state.into_inner().unwrap()
+    }
+
+    #[test]
+    fn keys_go_down_and_up() {
+        let s = play(&[[0x90, 60, 127], [0x91, 64, 64], [0x80, 60, 0], [0x91, 64, 0]]);
+        assert!(!s.notes[60].on && !s.notes[64].on);
+        let seen: Vec<_> = s.recent_events.iter().map(|e| (e.note, e.on)).collect();
+        assert_eq!(seen, [(60, true), (64, true), (60, false), (64, false)]);
+    }
+
+    #[test]
+    fn channel_10_is_pads_not_notes() {
+        let s = play(&[[0x99, 36, 100]]);
+        assert!(s.recent_events.is_empty() && s.pads[36] > 0.7);
+        assert_eq!(s.pad_hits, [36]);
+    }
+
+    #[test]
+    fn knobs_and_bend_are_scaled() {
+        let s = play(&[[0xB0, 24, 127], [0xE0, 0x7F, 0x7F]]);
+        assert_eq!((s.ccs[24], s.pitch_bend), (1.0, 1.0));
+    }
+
+    #[test]
+    fn corrupt_and_short_messages_are_harmless() {
+        play(&[[0x90, 0xFF, 0xFF], [0xB0, 0xFF, 0xFF], [0x99, 0xFF, 0xFF]]);
+        handle_message(&Mutex::new(MidiState::default()), &[0xF8]);
+    }
 }

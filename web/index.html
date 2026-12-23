@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>midi-visuals</title>
+<meta name="description" content="Visuals that react to what you play on a MIDI keyboard.">
+<link data-trunk rel="rust" href="../Cargo.toml" data-bin="midi-visuals" data-wasm-opt="3">
+<link data-trunk rel="css" href="page.css">
+<link data-trunk rel="copy-file" href="../assets/panel.html">
+</head>
+<body>
+<div id="start">
+  <h1>midi-visuals</h1>
+  <p id="start-text">Loading…</p>
+  <div class="row" id="start-buttons" hidden>
+    <button id="start-midi" class="main">Play with my MIDI keyboard</button>
+    <button id="start-demo">Watch a demo</button>
+  </div>
+  <p class="hint" id="start-hint"></p>
+</div>
+
+<nav id="bar" hidden>
+  <button id="midi" title="Connect MIDI devices"></button>
+  <button id="demo" aria-pressed="false">Demo</button>
+  <button id="next" title="Next sketch (Tab)">Next sketch</button>
+  <button id="panel" aria-pressed="false" title="Knobs, presets and a piano (W)">Controls</button>
+  <button id="pop" title="Open the controls in their own window, e.g. on a second screen">⧉</button>
+  <button id="full">Full screen</button>
+</nav>
+
+<iframe id="panel-frame" title="Controls" hidden></iframe>
+<noscript>This page needs JavaScript.</noscript>
+</body>
+</html>

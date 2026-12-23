@@ -1,0 +1,9 @@
+# The browser version: `trunk serve` while working on it, `trunk build --release` to publish.
+[build]
+target = "web/index.html"
+dist = "dist"
+# Relative links, so the site works from any folder, such as GitHub Pages' /midi-visuals/.
+public_url = "./"
+
+[serve]
+port = 8080

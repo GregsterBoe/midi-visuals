@@ -1,9 +1,10 @@
-use crate::midi::{MidiState, NoteState};
+use crate::chords::{tension, Chord};
+use crate::midi::MidiState;
+use crate::quality::Quality;
 use crate::sketches::{flag_suffix, smoothstep, Param, Sketch, Smoothed, Stream, StreamParams, LAYER_HUE_SHIFT};
 use bytemuck::{Pod, Zeroable};
 use nannou::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
 
 // hue, speed, freq and warp are kept per stream and follow the tune target;
 // smooth shapes both.
@@ -237,87 +238,6 @@ struct KalUniforms {
 }
 const _: () = assert!(std::mem::size_of::<KalUniforms>() == 112);
 
-// ── Chord detection ───────────────────────────────────────────────────────────
-
-#[derive(Clone, Copy, PartialEq)]
-enum ChordKind { Major, Minor, Diminished, Augmented, Dom7th, Other }
-
-impl ChordKind {
-    fn n_sym(self) -> f32 {
-        match self {
-            Self::Major      =>  8.0,
-            Self::Minor      =>  6.0,
-            Self::Diminished => 12.0,
-            Self::Augmented  =>  4.0,
-            Self::Dom7th     => 16.0,
-            Self::Other      =>  5.0,
-        }
-    }
-
-    fn hue(self, base: f32) -> f32 {
-        match self {
-            Self::Major      => 0.10,
-            Self::Minor      => 0.65,
-            Self::Diminished => 0.80,
-            Self::Augmented  => 0.48,
-            Self::Dom7th     => 0.98,
-            Self::Other      => base,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Major      => "Maj  8×",
-            Self::Minor      => "Min  6×",
-            Self::Diminished => "Dim 12×",
-            Self::Augmented  => "Aug  4×",
-            Self::Dom7th     => "Dom7 16×",
-            Self::Other      => "—",
-        }
-    }
-}
-
-fn detect_chord(notes: &[NoteState; 128]) -> ChordKind {
-    let mut classes: Vec<u8> = (0u8..128)
-        .filter(|&n| notes[n as usize].on)
-        .map(|n| n % 12)
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    classes.sort_unstable();
-    if classes.len() < 3 { return ChordKind::Other; }
-    let root = classes[0];
-    let ivs: Vec<u8> = classes.iter().map(|&c| (c + 12 - root) % 12).collect();
-    let has = |n: u8| ivs.contains(&n);
-    if has(4) && has(7) && has(10) { return ChordKind::Dom7th; }
-    if has(3) && has(6)            { return ChordKind::Diminished; }
-    if has(4) && has(8)            { return ChordKind::Augmented; }
-    if has(4) && has(7)            { return ChordKind::Major; }
-    if has(3) && has(7)            { return ChordKind::Minor; }
-    ChordKind::Other
-}
-
-fn tension(notes: &[NoteState; 128]) -> f32 {
-    let held: Vec<u8> = (0..128u8).filter(|&n| notes[n as usize].on).collect();
-    if held.len() < 2 { return 0.0; }
-    let min_c = held
-        .iter()
-        .enumerate()
-        .flat_map(|(i, &a)| held[i + 1..].iter().map(move |&b| consonance(b.wrapping_sub(a))))
-        .fold(1.0f32, f32::min);
-    1.0 - min_c
-}
-
-fn consonance(s: u8) -> f32 {
-    match s % 12 {
-        0  => 1.00, 7  => 0.85, 5  => 0.80,
-        4  => 0.70, 3  => 0.65, 9  => 0.60,
-        8  => 0.55, 2  => 0.35, 10 => 0.30,
-        11 => 0.15, 1  => 0.10, 6  => 0.00,
-        _  => 0.50,
-    }
-}
-
 // ── GPU state ─────────────────────────────────────────────────────────────────
 
 struct GpuKal {
@@ -326,17 +246,31 @@ struct GpuKal {
     bind_group:  wgpu::BindGroup,
     tex:         wgpu::Texture,
     tex_view:    wgpu::TextureView,
-    win_size:    [u32; 2],
+    size:    [u32; 2],
 }
 
 impl GpuKal {
-    fn new(device: &wgpu::Device, w: u32, h: u32) -> Self {
+    fn texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
         let tex = wgpu::TextureBuilder::new()
             .size([w, h])
             .format(TEX_FMT)
             .usage(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)
             .build(device);
-        let tex_view = tex.view().build();
+        let view = tex.view().build();
+        (tex, view)
+    }
+
+    /// Only the texture depends on the size. The pipeline is kept: compiling
+    /// the shader on every resize step stutters.
+    fn resize(&mut self, device: &wgpu::Device, w: u32, h: u32) {
+        if self.size != [w, h] {
+            (self.tex, self.tex_view) = Self::texture(device, w, h);
+            self.size = [w, h];
+        }
+    }
+
+    fn new(device: &wgpu::Device, w: u32, h: u32) -> Self {
+        let (tex, tex_view) = Self::texture(device, w, h);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label:  Some("kaleidoscope"),
@@ -404,14 +338,14 @@ impl GpuKal {
             multiview:     None,
         });
 
-        Self { pipeline, uniform_buf, bind_group, tex, tex_view, win_size: [w, h] }
+        Self { pipeline, uniform_buf, bind_group, tex, tex_view, size: [w, h] }
     }
 }
 
 // ── Sketch ────────────────────────────────────────────────────────────────────
 
 pub struct Kaleidoscope {
-    chord:           ChordKind,
+    chord:           Chord,
     energy:          f32,
     time:            f32,
     /// Ring phase: speed integrated over time, plus beat kicks.
@@ -450,6 +384,8 @@ pub struct Kaleidoscope {
     pattern_mix:    f32,  // 0 → 1 while fading from pattern_from
     pattern_target: u32,  // where P presses lead; reached one fade at a time
 
+    /// Lowers the resolution when the GPU can\'t keep up.
+    quality:        Quality,
     gpu: RefCell<Option<GpuKal>>,
     win: Cell<Rect>,
 }
@@ -457,7 +393,7 @@ pub struct Kaleidoscope {
 impl Kaleidoscope {
     pub fn new() -> Self {
         Self {
-            chord:           ChordKind::Other,
+            chord:           Chord::Other,
             energy:          0.0,
             time:            0.0,
             phase:           0.0,
@@ -493,6 +429,7 @@ impl Kaleidoscope {
             pattern_mix:    1.0,
             pattern_target: 0,
 
+            quality: Quality::new(),
             gpu: RefCell::new(None),
             win: Cell::new(Rect::from_w_h(800.0, 600.0)),
         }
@@ -504,6 +441,7 @@ impl Sketch for Kaleidoscope {
 
     fn update(&mut self, midi: &MidiState, dt: f32) {
         self.time += dt;
+        self.quality.step(dt);
         let music = &midi.music;
 
         self.tunes.update(PARAMS, midi);
@@ -542,13 +480,13 @@ impl Sketch for Kaleidoscope {
         self.energy = music.energy;
         self.s_tension.drive(tension(&music.held), dt);
         if music.chord_changed {
-            let new_chord = detect_chord(&music.held);
-            if new_chord != ChordKind::Other { self.chord = new_chord; }
+            let new_chord = Chord::detect(&music.held);
+            if new_chord != Chord::Other { self.chord = new_chord; }
         }
 
         // n_sym and hue smoothly chase the chord target each frame; the
         // shader cross-fades between the whole fold counts on the way.
-        self.s_n_sym.drive(self.chord.n_sym(), dt);
+        self.s_n_sym.drive(self.chord.symmetry() as f32, dt);
         self.s_hue.drive_hue(self.chord.hue(self.tunes.get(auto, P_HUE)), dt);
 
         for (i, w) in self.s_mode_w.iter_mut().enumerate() {
@@ -613,28 +551,26 @@ impl Sketch for Kaleidoscope {
         }
     }
 
-    fn raw_render(
+    fn render_offscreen(
         &self,
         device: &wgpu::Device,
         queue:  &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        _target: &wgpu::TextureViewHandle,
         win: Rect,
     ) {
-        let w = win.w() as u32;
-        let h = win.h() as u32;
+        let scale = self.quality.scale();
+        let w = ((win.w() * scale) as u32).max(1);
+        let h = ((win.h() * scale) as u32).max(1);
 
         let mut gpu_opt = self.gpu.borrow_mut();
-        if gpu_opt.is_none() || gpu_opt.as_ref().map_or(false, |g| g.win_size != [w, h]) {
-            *gpu_opt = Some(GpuKal::new(device, w, h));
-        }
-        let gpu = gpu_opt.as_mut().unwrap();
+        let gpu = gpu_opt.get_or_insert_with(|| GpuKal::new(device, w, h));
+        gpu.resize(device, w, h);
 
         queue.write_buffer(
             &gpu.uniform_buf,
             0,
             bytemuck::bytes_of(&KalUniforms {
-                resolution:   [win.w(), win.h()],
+                resolution:   [w as f32, h as f32],
                 time:         self.time,
                 level:        self.energy,
                 freq:         self.s_freq.value + self.s_tension.value * 6.0,

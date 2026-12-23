@@ -8,7 +8,8 @@ use std::sync::Arc;
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 
-pub const HOP_SECS: f32 = 0.01;
+use crate::music::HOP_SECS;
+
 /// Kick drum and bass: their flux counts extra, since they carry the beat.
 const LOW_HZ: f32 = 180.0;
 const HIGH_HZ: f32 = 8000.0;

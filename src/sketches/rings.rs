@@ -29,7 +29,13 @@ const HALO_MIN_SPREAD: f32 = 60.0;
 const FADE_IN_SECS: f32 = 0.12;
 const CLEAR_SECS: f32 = 0.45;      // Clear fades the rings out over this long
 
-const N_SIDES: usize = 16;
+const MIN_SIDES: usize = 16;
+const MAX_SIDES: usize = 96;
+
+/// Enough sides that the edge stays within ~0.4 px of a true circle.
+fn sides(radius: f32) -> usize {
+    ((radius.max(0.0).sqrt() * 3.5) as usize).clamp(MIN_SIDES, MAX_SIDES)
+}
 const MAX_RINGS: usize = 2_000;
 
 pub struct Rings {
@@ -95,8 +101,8 @@ impl Rings {
             rain_angle: 0.0,
             rain_flip: false,
             win: Cell::new(Rect::from_w_h(800.0, 600.0)),
-            mesh_verts: Vec::with_capacity(MAX_RINGS * (N_SIDES + 1)),
-            mesh_idx: Vec::with_capacity(MAX_RINGS * N_SIDES * 3),
+            mesh_verts: Vec::with_capacity(MAX_RINGS * (MIN_SIDES + 1)),
+            mesh_idx: Vec::with_capacity(MAX_RINGS * MIN_SIDES * 3),
         }
     }
 
@@ -138,16 +144,17 @@ impl Rings {
             let pos = r.center + r.offset;
             let radius = r.radius();
             let base = self.mesh_verts.len();
+            let n = sides(radius);
             self.mesh_verts.push((vec3(pos.x, pos.y, 0.0), color));
-            for i in 0..N_SIDES {
-                let angle = i as f32 * TAU / N_SIDES as f32;
+            for i in 0..n {
+                let angle = i as f32 * TAU / n as f32;
                 self.mesh_verts.push((
                     vec3(pos.x + angle.cos() * radius, pos.y + angle.sin() * radius, 0.0),
                     color,
                 ));
             }
-            for i in 0..N_SIDES {
-                self.mesh_idx.extend_from_slice(&[base, base + 1 + i, base + 1 + (i + 1) % N_SIDES]);
+            for i in 0..n {
+                self.mesh_idx.extend_from_slice(&[base, base + 1 + i, base + 1 + (i + 1) % n]);
             }
         }
     }

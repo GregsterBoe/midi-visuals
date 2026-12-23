@@ -189,6 +189,15 @@ pub trait Sketch {
     fn key_pressed(&mut self, _key: Key) {}
     /// Keys `key_pressed` handles, with labels for the control panel's buttons.
     fn actions(&self) -> &[(Key, &'static str)] { &[] }
+    /// Optional wgpu passes into the sketch's own textures, called before
+    /// `view` draws them, so what's shown is this frame's. Default is a no-op.
+    fn render_offscreen(
+        &self,
+        _device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        _encoder: &mut wgpu::CommandEncoder,
+        _win: Rect,
+    ) {}
     /// Optional raw wgpu render pass called after draw.to_frame(). Default is a no-op.
     fn raw_render(
         &self,

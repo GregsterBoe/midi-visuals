@@ -323,7 +323,7 @@ The entire CPU trail (`VecDeque`, `build_mesh()`, lerp cache, angular recording,
 | Subtract | `ReverseSubtract` (dst − src) | Subtracts `1/255` per channel — snaps near-zero to exactly 0 |
 | Dots | `OVER` (premultiplied) | Draws current orbit positions fresh at full brightness |
 
-`view()` calls `draw.texture(&accum_texture)` to display the previous frame's state; `raw_render()` updates the texture for the next frame (1-frame lag, imperceptible).
+`view()` calls `draw.texture(&accum_texture)` to display it; `render_offscreen()` updates it just before, in the same frame.
 
 **Why the subtract pass is necessary:**
 
@@ -345,3 +345,16 @@ With 8-bit `Rgba8Unorm` and `OVER` blend, the minimum non-zero value (`1/255 ≈
 
 *Add a new section under "Per-Sketch" for each sketch that receives a
 non-trivial optimization pass.*
+
+---
+
+## Browser (WebGL2)
+
+Main-thread CPU time per frame in Chromium, 900×600, release build, on a 2.1 GHz Xeon
+(the GPU was emulated, so frame rates say nothing): cardano 2.2 ms, droplets 1.6, fireworks 1.7,
+kaleidoscope 2.0, mandala 2.2–3.3 (most rings on a dom7), rings 1.4. A 60 fps frame has 16.7 ms.
+
+- A uniform struct must be a multiple of 16 bytes, or creating the pipeline panics. Pad it.
+- No compute shaders or storage buffers.
+- `std::time` and `std::fs` panic or fail: use `web_time` and `storage`.
+- Pipelines are compiled once and kept when the window resizes; only textures are recreated.
